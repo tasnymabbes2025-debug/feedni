@@ -1,0 +1,6 @@
+{
+  "name": "Feedni",
+  "description": "Plateforme éducative haut de gamme et innovante pour les étudiants tunisiens. Apprends mieux, progresse et réussis avec des cours, des vidéos, des exercices corrigés et des quiz interactifs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
