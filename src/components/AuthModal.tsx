@@ -44,70 +44,46 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     );
   };
 
+  // SECURITY: demo auto-login only ever operates against the local-mock user list
+  // (localStorage fallback data). It must NEVER call loginWithSupabase with
+  // hardcoded credentials — doing so against a real backend would let any visitor
+  // sign in as the real admin/teacher/student accounts. The button that triggers
+  // this is itself hidden whenever isSupabaseConfigured is true (see render below),
+  // but we guard here too in case this function is ever called from elsewhere.
   const handleDemoSignIn = async (role: "student" | "admin" | "teacher") => {
+    if (isSupabaseConfigured) {
+      setErrorMsg("La connexion démo n'est pas disponible en mode production.");
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    let demoEmail = "";
-    let demoPw = "";
-
-    if (role === "admin") {
-      demoEmail = "feedni.bytasnim.2026@gmail.com";
-      demoPw = "admin";
-    } else if (role === "student") {
-      demoEmail = "student@feedni.tn";
-      demoPw = "student";
-    } else {
-      demoEmail = "slim@teacher.feedni.tn";
-      demoPw = "teacher";
-    }
-
     try {
-      if (isSupabaseConfigured) {
-        const loggedUser = await loginWithSupabase(demoEmail, demoPw);
-        if (!loggedUser) {
-          throw new Error("Compte de démo introuvable.");
-        }
-        logRlsAccess("profiles", loggedUser.role, "select", "PERMITTED");
-        onLoginSuccess(loggedUser);
-        onClose();
-      } else {
-        // Find the user in our system users fallback
-        let matchedUser = users.find((u) => u.role === role && u.isActive !== false);
-        
-        // Fallback seeds if somehow missing
-        if (!matchedUser) {
-          if (role === "admin") {
-            matchedUser = users.find(u => u.role === "admin");
-          } else if (role === "student") {
-            matchedUser = users.find(u => u.role === "student");
-          } else {
-            matchedUser = users.find(u => u.role === "teacher");
-          }
-        }
+      // Find the user in our system users fallback
+      let matchedUser = users.find((u) => u.role === role && u.isActive !== false);
 
-        if (!matchedUser) {
-          setErrorMsg("Compte de démo introuvable.");
-          return;
-        }
-
-        if (matchedUser.isActive === false) {
-          setErrorMsg("Ce compte a été désactivé par l'administrateur.");
-          return;
-        }
-
-        logRlsAccess("profiles", matchedUser.role, "select", "PERMITTED");
-
-        if (matchedUser.mustChangePassword) {
-          setPendingUser(matchedUser);
-          setMode("changePassword");
-          return;
-        }
-
-        onLoginSuccess(matchedUser);
-        onClose();
+      if (!matchedUser) {
+        setErrorMsg("Compte de démo introuvable.");
+        return;
       }
+
+      if (matchedUser.isActive === false) {
+        setErrorMsg("Ce compte a été désactivé par l'administrateur.");
+        return;
+      }
+
+      logRlsAccess("profiles", matchedUser.role, "select", "PERMITTED");
+
+      if (matchedUser.mustChangePassword) {
+        setPendingUser(matchedUser);
+        setMode("changePassword");
+        return;
+      }
+
+      onLoginSuccess(matchedUser);
+      onClose();
     } catch (err: any) {
       console.error("Demo login error:", err);
       setErrorMsg(err.message || "Erreur de connexion.");
@@ -312,8 +288,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </div>
 
-          {/* Quick Autologin Demo Buttons */}
-          {mode === "login" && (
+          {/* Quick Autologin Demo Buttons
+              SECURITY: only ever shown in local-mock mode (no real Supabase backend).
+              When Supabase is configured, these buttons used to sign in with real,
+              hardcoded production credentials (including the real admin account) —
+              that is never rendered anymore. */}
+          {mode === "login" && !isSupabaseConfigured && (
             <div className="space-y-2 mb-6">
               <div className="text-[10px] uppercase font-bold text-slate-400 text-center select-none">
                 Comptes de Démo (Rôles & Accès)

@@ -54,6 +54,12 @@ interface AdminDashboardProps {
   onAddUser: (newUser: UserProfile) => void;
   onUpdateUser: (updatedUser: UserProfile) => void;
   onDeleteUser: (userId: string) => void;
+
+  // Scoping props: when viewMode is "teacher", the dashboard restricts itself to
+  // courses owned by currentUser (courses.teacherId === currentUser.id), hides the
+  // Users/Announcements/Settings tabs, and auto-assigns new courses to that teacher.
+  currentUser?: UserProfile | null;
+  viewMode?: "admin" | "teacher";
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -74,8 +80,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   progress,
   onAddUser,
   onUpdateUser,
-  onDeleteUser
+  onDeleteUser,
+
+  currentUser = null,
+  viewMode = "admin"
 }) => {
+  const isTeacherMode = viewMode === "teacher";
+
+  // Teachers only ever see/manage their own courses. Admins see everything.
+  // (This is a UX convenience — the real enforcement lives in the Supabase RLS
+  // trigger/policies, so even if this filter were somehow bypassed client-side,
+  // the database would still reject writes to courses that aren't theirs.)
+  const visibleCourses = isTeacherMode && currentUser
+    ? courses.filter((c) => c.teacherId === currentUser.id)
+    : courses;
+
   const [activeTab, setActiveTab] = useState<"courses" | "announcements" | "users" | "settings">("courses");
 
   // Form states for creating a new Course
@@ -86,7 +105,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newCategory, setNewCategory] = useState<Course["category"]>("Cours");
   const [newIsPremium, setNewIsPremium] = useState(false);
   const [newVideoUrl, setNewVideoUrl] = useState("https://www.youtube.com/embed/K84A74eR0K8");
-  const [newAuthor, setNewAuthor] = useState("Prof. Tasnim Abbes");
+  const [newAuthor, setNewAuthor] = useState(isTeacherMode && currentUser ? currentUser.fullName : "Prof. Tasnim Abbes");
+  // Which teacher this course belongs to. In teacher mode this is always locked to
+  // currentUser.id. In admin mode, admin can optionally assign a course to a teacher
+  // via a dropdown (empty = unassigned/admin-managed course).
+  const [newTeacherId, setNewTeacherId] = useState<string>(isTeacherMode && currentUser ? currentUser.id : "");
   
   // Chapter creators
   const [chaptersInput, setChaptersInput] = useState([
@@ -221,6 +244,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
 
     if (editingCourse) {
+      // Defensive guard: a teacher should never be able to save changes onto a
+      // course they don't own, even if this got triggered some other way.
+      if (isTeacherMode && currentUser && editingCourse.teacherId !== currentUser.id) {
+        showNotification("⛔ Vous ne pouvez modifier que vos propres cours.");
+        setEditingCourse(null);
+        return;
+      }
+
       const updatedCourse: Course = {
         ...editingCourse,
         title: newTitle,
@@ -236,7 +267,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         thumbnailUrl: thumbnailPath || editingCourse.thumbnailUrl || "",
         chapters,
         quiz: quizQuestions.length > 0 ? quiz : undefined,
-        author: newAuthor
+        author: newAuthor,
+        teacherId: isTeacherMode && currentUser ? currentUser.id : (newTeacherId || undefined)
       };
       onUpdateCourse(updatedCourse);
       showNotification("🎉 Formation modifiée avec succès !");
@@ -258,7 +290,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         chapters,
         quiz: quizQuestions.length > 0 ? quiz : undefined,
         reviews: [],
-        author: newAuthor
+        author: newAuthor,
+        teacherId: isTeacherMode && currentUser ? currentUser.id : (newTeacherId || undefined)
       };
       onAddCourse(course);
       showNotification("🎉 Nouveau cours ajouté avec succès !");
@@ -288,6 +321,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const startEditCourse = (course: Course) => {
+    if (isTeacherMode && currentUser && course.teacherId !== currentUser.id) {
+      showNotification("⛔ Vous ne pouvez modifier que vos propres cours.");
+      return;
+    }
+
     setEditingCourse(course);
     setNewTitle(course.title);
     setNewDesc(course.description);
@@ -297,6 +335,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setNewIsPremium(course.isPremium);
     setNewVideoUrl(course.videoUrl || "");
     setNewAuthor(course.author);
+    setNewTeacherId(course.teacherId || (isTeacherMode && currentUser ? currentUser.id : ""));
     
     setPdfPath(course.pdfUrl || "");
     setExercisesPath(course.exercisesUrl || "");
@@ -555,7 +594,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
           <div>
             <span className="text-xs text-slate-400 font-semibold block">Cours en ligne</span>
-            <span className={`text-lg font-extrabold ${theme === "dark" ? "text-white" : "text-slate-800"}`}>{courses.length}</span>
+            <span className={`text-lg font-extrabold ${theme === "dark" ? "text-white" : "text-slate-800"}`}>{visibleCourses.length}</span>
           </div>
         </div>
 
@@ -587,27 +626,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onClick={() => setActiveTab("courses")}
           className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "courses" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
         >
-          📚 Cours & Vidéos ({courses.length})
+          📚 {isTeacherMode ? "Mes Cours" : "Cours & Vidéos"} ({visibleCourses.length})
         </button>
-        <button
-          onClick={() => setActiveTab("users")}
-          className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "users" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
-        >
-          👥 Gestion Utilisateurs ({users.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("announcements")}
-          className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "announcements" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
-        >
-          📢 Communiqués ({announcements.length})
-        </button>
-        <button
-          onClick={() => setActiveTab("settings")}
-          className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "settings" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
-        >
-          ⚙️ Liens & Contacts
-        </button>
+        {!isTeacherMode && (
+          <button
+            onClick={() => setActiveTab("users")}
+            className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "users" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
+          >
+            👥 Gestion Utilisateurs ({users.length})
+          </button>
+        )}
+        {!isTeacherMode && (
+          <button
+            onClick={() => setActiveTab("announcements")}
+            className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "announcements" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
+          >
+            📢 Communiqués ({announcements.length})
+          </button>
+        )}
+        {!isTeacherMode && (
+          <button
+            onClick={() => setActiveTab("settings")}
+            className={`pb-3 font-bold transition-all border-b-2 cursor-pointer ${activeTab === "settings" ? "border-feedni-violet text-feedni-violet" : "border-transparent text-slate-400 hover:text-slate-600"}`}
+          >
+            ⚙️ Liens & Contacts
+          </button>
+        )}
       </div>
+
 
       {/* Tab Contents: 1. Courses Manager */}
       {activeTab === "courses" && (
@@ -641,9 +687,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     required
                     value={newAuthor}
                     onChange={(e) => setNewAuthor(e.target.value)}
+                    disabled={isTeacherMode}
                     placeholder="ex: Prof. Tasnim Abbes"
-                    className="w-full p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm outline-none text-slate-800 dark:text-slate-100"
+                    className={`w-full p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm outline-none text-slate-800 dark:text-slate-100 ${isTeacherMode ? "opacity-60 cursor-not-allowed" : ""}`}
                   />
+                  {!isTeacherMode && (
+                    <div className="mt-2">
+                      <label className="text-[10px] font-bold text-slate-400 block mb-1">Assigner à un compte enseignant (optionnel)</label>
+                      <select
+                        value={newTeacherId}
+                        onChange={(e) => setNewTeacherId(e.target.value)}
+                        className="w-full p-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs outline-none text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="">— Non assigné (géré par l'admin) —</option>
+                        {users.filter((u) => u.role === "teacher").map((t) => (
+                          <option key={t.id} value={t.id}>{t.fullName}</option>
+                        ))}
+                      </select>
+                      <span className="text-[9px] text-slate-400 block mt-1">
+                        Si assigné, cet enseignant pourra modifier/supprimer ce cours depuis son propre tableau de bord.
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1132,10 +1197,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* Delete / View Courses Grid */}
           <div className="space-y-4">
-            <h3 className={`font-bold text-lg ${theme === "dark" ? "text-white" : "text-slate-800"}`}>Formations actives ({courses.length})</h3>
+            <h3 className={`font-bold text-lg ${theme === "dark" ? "text-white" : "text-slate-800"}`}>Formations actives ({visibleCourses.length})</h3>
             
             <div className="space-y-3 max-h-[600px] overflow-y-auto pr-2">
-              {courses.map((course) => (
+              {visibleCourses.map((course) => (
                 <div
                   key={course.id}
                   className={`p-4 rounded-2xl border ${theme === "dark" ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"} shadow-sm flex items-center justify-between gap-4 group`}

@@ -27,7 +27,8 @@ import {
   getUsersList,
   updateUserProfile,
   deleteUserProfile,
-  isSupabaseConfigured
+  isSupabaseConfigured,
+  getAccessToken
 } from "./supabase";
 
 export default function App() {
@@ -101,9 +102,13 @@ export default function App() {
   const handleUpdateUserPassword = async (userId: string, newPw: string) => {
     if (isSupabaseConfigured) {
       try {
+        const token = await getAccessToken();
         await fetch("/api/admin/reset-password", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({ userId, newPassword: newPw })
         });
       } catch (err) {
@@ -128,9 +133,13 @@ export default function App() {
   const handleAddUser = async (newUser: UserProfile) => {
     if (isSupabaseConfigured) {
       try {
+        const token = await getAccessToken();
         const res = await fetch("/api/admin/create-user", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({
             email: newUser.email,
             password: newUser.password || "student123",
@@ -170,9 +179,13 @@ export default function App() {
   const handleDeleteUser = async (userId: string) => {
     if (isSupabaseConfigured) {
       try {
+        const token = await getAccessToken();
         const res = await fetch("/api/admin/delete-user", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
           body: JSON.stringify({ userId })
         });
         if (!res.ok) throw new Error("Delete request failed on backend");
@@ -189,7 +202,7 @@ export default function App() {
   };
 
   // Navigation and UI States
-  const [currentView, setCurrentView] = useState<"home" | "library" | "course" | "student" | "admin">("home");
+  const [currentView, setCurrentView] = useState<"home" | "library" | "course" | "student" | "admin" | "teacher">("home");
   const [selectedCourse, setSelectedCourse] = useState<Course | null>(null);
   const [pendingCourseAfterLogin, setPendingCourseAfterLogin] = useState<Course | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -387,7 +400,7 @@ export default function App() {
               Bibliothèque
             </button>
             
-            {user && (
+            {user && user.role !== "teacher" && (
               <button
                 onClick={() => navigateTo("student")}
                 className={`hover:text-feedni-violet transition-colors cursor-pointer ${currentView === "student" ? "text-feedni-violet" : "text-slate-500"}`}
@@ -402,6 +415,15 @@ export default function App() {
                 className={`hover:text-feedni-violet transition-colors cursor-pointer ${currentView === "admin" ? "text-feedni-violet" : "text-slate-500"}`}
               >
                 Administration 🛡️
+              </button>
+            )}
+
+            {user?.role === "teacher" && (
+              <button
+                onClick={() => navigateTo("teacher")}
+                className={`hover:text-feedni-violet transition-colors cursor-pointer ${currentView === "teacher" ? "text-feedni-violet" : "text-slate-500"}`}
+              >
+                Espace Enseignant 👨‍🏫
               </button>
             )}
           </div>
@@ -428,7 +450,7 @@ export default function App() {
             {user ? (
               <div className="flex items-center gap-3 border-l border-slate-200 dark:border-slate-800 pl-3">
                 <div 
-                  onClick={() => navigateTo(user.role === "admin" ? "admin" : "student")}
+                  onClick={() => navigateTo(user.role === "admin" ? "admin" : user.role === "teacher" ? "teacher" : "student")}
                   className="flex items-center gap-2 cursor-pointer group"
                 >
                   <img
@@ -438,7 +460,7 @@ export default function App() {
                   />
                   <div className="hidden lg:block text-left">
                     <span className="text-xs font-bold block leading-none text-slate-800 dark:text-slate-200">{user.fullName}</span>
-                    <span className="text-[9px] text-slate-400 capitalize font-semibold leading-none">{user.role === "admin" ? "Administrateur" : "Étudiant"}</span>
+                    <span className="text-[9px] text-slate-400 capitalize font-semibold leading-none">{user.role === "admin" ? "Administrateur" : user.role === "teacher" ? "Enseignant" : "Étudiant"}</span>
                   </div>
                 </div>
                 
@@ -962,6 +984,32 @@ export default function App() {
             onAddUser={handleAddUser}
             onUpdateUser={handleUpdateUser}
             onDeleteUser={handleDeleteUser}
+            currentUser={user}
+            viewMode="admin"
+          />
+        )}
+
+        {/* VIEW 6: TEACHER DASHBOARD VIEW (scoped to their own courses only) */}
+        {currentView === "teacher" && user?.role === "teacher" && (
+          <AdminDashboard
+            courses={courses}
+            announcements={announcements}
+            socialLinks={socialLinks}
+            stats={stats}
+            onAddCourse={handleAddCourse}
+            onDeleteCourse={handleDeleteCourse}
+            onUpdateCourse={handleUpdateCourse}
+            onAddAnnouncement={handleAddAnnouncement}
+            onDeleteAnnouncement={handleDeleteAnnouncement}
+            onSaveSettings={handleSaveSettings}
+            theme={theme}
+            users={users}
+            progress={progress}
+            onAddUser={handleAddUser}
+            onUpdateUser={handleUpdateUser}
+            onDeleteUser={handleDeleteUser}
+            currentUser={user}
+            viewMode="teacher"
           />
         )}
 
@@ -1087,6 +1135,7 @@ export default function App() {
           } else {
             // Auto route depending on user role
             if (logged.role === "admin") navigateTo("admin");
+            else if (logged.role === "teacher") navigateTo("teacher");
             else navigateTo("student");
           }
         }}

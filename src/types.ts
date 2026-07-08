@@ -43,6 +43,7 @@ export interface Course {
   quiz?: Quiz;
   reviews: Review[];
   author: string;
+  teacherId?: string; // profiles.id of the teacher who owns/can edit this course (null/undefined = admin-owned)
 }
 
 export interface Announcement {

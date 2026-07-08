@@ -10,6 +10,11 @@ dotenv.config();
 const app = express();
 const PORT = 3000;
 
+// Needed so req.ip returns the real client IP (from X-Forwarded-For) instead of
+// the proxy's IP when running behind Vercel or any other reverse proxy — otherwise
+// the rate limiter below would lump every visitor into a single bucket.
+app.set("trust proxy", 1);
+
 app.use(express.json());
 
 // Supabase Lazy Server-Side Client
@@ -31,8 +36,64 @@ function getServerSupabase() {
   return serverSupabase;
 }
 
+// =====================================================================
+//   ADMIN AUTH MIDDLEWARE
+//   Verifies the caller's Supabase JWT (sent as "Authorization: Bearer <token>")
+//   and confirms the corresponding profile has role = 'admin' AND is_active = true
+//   BEFORE any of the /api/admin/* routes are allowed to run.
+// =====================================================================
+async function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  try {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+
+    if (!token) {
+      res.status(401).json({ error: "Non authentifié. Token manquant." });
+      return;
+    }
+
+    const supabaseClient = getServerSupabase();
+    if (!supabaseClient) {
+      res.status(500).json({ error: "Supabase n'est pas configuré sur le serveur." });
+      return;
+    }
+
+    // 1. Verify the JWT is a valid, non-expired Supabase session token
+    const { data: userData, error: userError } = await supabaseClient.auth.getUser(token);
+    if (userError || !userData?.user) {
+      res.status(401).json({ error: "Session invalide ou expirée." });
+      return;
+    }
+
+    // 2. Look up the caller's profile (service-role client bypasses RLS on purpose here,
+    //    since we ourselves are doing the authorization check server-side)
+    const { data: profile, error: profileError } = await supabaseClient
+      .from("profiles")
+      .select("role, is_active")
+      .eq("id", userData.user.id)
+      .single();
+
+    if (profileError || !profile) {
+      res.status(403).json({ error: "Profil introuvable." });
+      return;
+    }
+
+    if (profile.role !== "admin" || profile.is_active === false) {
+      res.status(403).json({ error: "Accès refusé. Réservé aux administrateurs." });
+      return;
+    }
+
+    // Attach caller id in case a handler wants it (e.g. to prevent self-delete)
+    (req as any).adminUserId = userData.user.id;
+    next();
+  } catch (err: any) {
+    console.error("[requireAdmin] Auth check failed:", err);
+    res.status(500).json({ error: "Erreur d'authentification." });
+  }
+}
+
 // Admin Supabase Auth & Profile Creators
-app.post("/api/admin/create-user", async (req, res) => {
+app.post("/api/admin/create-user", requireAdmin, async (req, res) => {
   try {
     const { id, email, password, fullName, role, level, assignedSubjects, assignedCourses, subscription, avatar } = req.body;
     const supabaseClient = getServerSupabase();
@@ -88,7 +149,7 @@ app.post("/api/admin/create-user", async (req, res) => {
   }
 });
 
-app.post("/api/admin/delete-user", async (req, res) => {
+app.post("/api/admin/delete-user", requireAdmin, async (req, res) => {
   try {
     const { userId } = req.body;
     const supabaseClient = getServerSupabase();
@@ -113,7 +174,7 @@ app.post("/api/admin/delete-user", async (req, res) => {
   }
 });
 
-app.post("/api/admin/reset-password", async (req, res) => {
+app.post("/api/admin/reset-password", requireAdmin, async (req, res) => {
   try {
     const { userId, newPassword } = req.body;
     const supabaseClient = getServerSupabase();
@@ -200,8 +261,53 @@ async function generateWithFallback(ai: GoogleGenAI, contents: any[], systemInst
   throw new Error("All Gemini models returned empty or failed.");
 }
 
+// =====================================================================
+//   SIMPLE IN-MEMORY RATE LIMITER (protects the Gemini API quota)
+//   Limits each IP to MAX_REQUESTS within WINDOW_MS. Good enough for a
+//   single-instance Express server; if you ever scale to multiple
+//   instances/serverless, swap this for a shared store (Redis, Upstash...).
+// =====================================================================
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+const RATE_LIMIT_MAX_REQUESTS = 20; // 20 messages / 10 min / IP
+const rateLimitBuckets = new Map<string, { count: number; windowStart: number }>();
+
+function chatRateLimiter(req: express.Request, res: express.Response, next: express.NextFunction) {
+  // req.ip respects Express's "trust proxy" setting (relevant behind Vercel/other proxies)
+  const key = req.ip || "unknown";
+  const now = Date.now();
+  const bucket = rateLimitBuckets.get(key);
+
+  if (!bucket || now - bucket.windowStart > RATE_LIMIT_WINDOW_MS) {
+    rateLimitBuckets.set(key, { count: 1, windowStart: now });
+    next();
+    return;
+  }
+
+  if (bucket.count >= RATE_LIMIT_MAX_REQUESTS) {
+    const retryAfterSec = Math.ceil((RATE_LIMIT_WINDOW_MS - (now - bucket.windowStart)) / 1000);
+    res.setHeader("Retry-After", String(retryAfterSec));
+    res.status(429).json({
+      error: "Trop de messages envoyés. Merci de patienter quelques minutes avant de réessayer."
+    });
+    return;
+  }
+
+  bucket.count += 1;
+  next();
+}
+
+// Periodic cleanup so the Map doesn't grow forever with stale IPs
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateLimitBuckets.entries()) {
+    if (now - bucket.windowStart > RATE_LIMIT_WINDOW_MS) {
+      rateLimitBuckets.delete(key);
+    }
+  }
+}, RATE_LIMIT_WINDOW_MS).unref();
+
 // Professor AI Chat Proxy Route
-app.post("/api/chat-professor", async (req, res) => {
+app.post("/api/chat-professor", chatRateLimiter, async (req, res) => {
   try {
     const { message, history, courseContext } = req.body;
     

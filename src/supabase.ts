@@ -147,7 +147,8 @@ export async function getCourses(): Promise<Course[]> {
         chapters: chaptersList,
         quiz: quizMapped,
         reviews: [], // Placeholder reviews
-        author: c.author
+        author: c.author,
+        teacherId: c.teacher_id || undefined
       };
     });
   } catch (err) {
@@ -178,7 +179,8 @@ export async function addCourse(course: Course): Promise<void> {
       exercises_url: course.exercisesUrl,
       answers_url: course.answersUrl,
       thumbnail_url: course.thumbnailUrl,
-      author: course.author
+      author: course.author,
+      teacher_id: course.teacherId || null
     });
     if (courseErr) throw courseErr;
 
@@ -264,7 +266,8 @@ export async function updateCourse(course: Course): Promise<void> {
         exercises_url: course.exercisesUrl,
         answers_url: course.answersUrl,
         thumbnail_url: course.thumbnailUrl,
-        author: course.author
+        author: course.author,
+        teacher_id: course.teacherId || null
       })
       .eq("id", course.id);
     if (courseErr) throw courseErr;
@@ -689,6 +692,14 @@ export async function loginWithSupabase(email: string, password: string): Promis
     console.error("[Supabase Auth] Login failed:", err);
     throw err;
   }
+}
+
+// Returns the current Supabase session's access token (JWT), or null if not logged in.
+// Used to authenticate calls to the /api/admin/* backend routes.
+export async function getAccessToken(): Promise<string | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token || null;
 }
 
 export async function updateMyPasswordWithSupabase(newPw: string): Promise<void> {
